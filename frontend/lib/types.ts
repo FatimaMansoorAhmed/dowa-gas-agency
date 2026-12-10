@@ -868,6 +868,9 @@ export type ShopSupplyCustomer = {
   name: string;
   mobile: string | null;
   address: string | null;
+  ntn?: string | null;
+  gst_no?: string | null;
+  cnic?: string | null;
   opening_balance: string;
   current_balance: string;
   status: string;

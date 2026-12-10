@@ -25,9 +25,11 @@
     Printer,
     PackagePlus,
     Share2,
+    Layers,
   } from "lucide-react";
 
   import AuthGate from "@/components/AuthGate";
+import Pagination from "@/components/Pagination";
 
   import {
     PageHeader,
@@ -404,7 +406,9 @@ function TransactionHistoryModal({
   accounts,
   categories = [],
   employees = [],
+  inline = false,
 }: {
+  inline?: boolean;
   shopId: string;
   shopName: string;
   transactions: ShopTransactionRow[];
@@ -422,6 +426,17 @@ function TransactionHistoryModal({
     const [year, mo] = month.split("-");
     const [sharing, setSharing] = useState(false);
     const [shareStatus, setShareStatus] = useState<{ type: "info" | "error"; msg: string } | null>(null);
+
+    // Client-side pagination (10/page) — display only: Download Statement and
+    // Send via WhatsApp hit the backend statement URL for the whole month, so
+    // they never depend on which page is showing. safePage steps back
+    // automatically if a correction/removal empties the current last page.
+    const TX_PAGE_SIZE = 10;
+    const [txPage, setTxPage] = useState(1);
+    useEffect(() => { setTxPage(1); }, [month]);
+    const txPageCount = Math.max(1, Math.ceil(transactions.length / TX_PAGE_SIZE));
+    const txSafePage = Math.min(txPage, txPageCount);
+    const pageRows = transactions.slice((txSafePage - 1) * TX_PAGE_SIZE, txSafePage * TX_PAGE_SIZE);
 
     // Send via WhatsApp (client-side only) — same mechanism Customer Ledger/
     // Plant Ledger's own statement already uses (frontend/app/customer-
@@ -480,8 +495,10 @@ function TransactionHistoryModal({
     };
 
     return (
-      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[rgba(11,33,56,0.55)] p-4 sm:p-6">
-        <div className="flex max-h-[92vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div className={inline ? "" : "fixed inset-0 z-[60] flex items-center justify-center bg-[rgba(11,33,56,0.55)] p-4 sm:p-6"}>
+        <div className={inline
+          ? "flex w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+          : "flex max-h-[92vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"}>
 
           {/* Modal Header */}
           <div className="flex shrink-0 flex-col gap-4 border-b border-slate-200 bg-white px-6 py-5 lg:flex-row lg:items-center lg:justify-between">
@@ -548,13 +565,15 @@ function TransactionHistoryModal({
                 </select>
               </div>
 
-              <button
-                onClick={onClose}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-800"
-                title={t("unifiedSale.close")}
-              >
-                <X size={18} />
-              </button>
+              {!inline && (
+                <button
+                  onClick={onClose}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-800"
+                  title={t("unifiedSale.close")}
+                >
+                  <X size={18} />
+                </button>
+              )}
 
             </div>
           </div>
@@ -583,9 +602,14 @@ function TransactionHistoryModal({
           </div>
 
           {/* Table */}
-          <div className="min-h-0 flex-1 overflow-auto">
+          {/* Inline: full width of the page section, tighter cell padding, no
+              fixed 1250px floor (that was modal-era sizing), and a height cap
+              only once there are enough rows to need one. */}
+          <div className={inline
+            ? `w-full overflow-x-auto [&_th]:!px-1.5 [&_td]:!px-1.5 [&_th]:whitespace-normal [&_th]:leading-tight [&_td]:text-xs [&_td]:leading-snug [&_td:nth-child(n+5):nth-child(-n+11)]:whitespace-nowrap [&_td:nth-child(15)]:whitespace-nowrap [&_th:nth-child(4)]:min-w-[150px] [&_td:nth-child(4)]:min-w-[150px] [&_td:nth-child(4)]:max-w-[200px] [&_td:nth-child(2)_span]:!px-1.5 [&_td:nth-child(2)_span]:!py-0.5 [&_td:nth-child(2)_span]:leading-tight`
+            : "min-h-0 flex-1 overflow-auto"}>
 
-            <table className="w-full min-w-[1250px] border-collapse text-sm">
+            <table className={`w-full border-collapse text-sm ${inline ? "table-auto" : "min-w-[1250px]"}`}>
 
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-slate-200 bg-slate-100">
@@ -655,7 +679,7 @@ function TransactionHistoryModal({
 
               <tbody>
 
-                {transactions.map((row, index) => {
+                {pageRows.map((row, index) => {
 
                   const outstanding =
                     row.kind === "shop_sale" &&
@@ -858,6 +882,8 @@ function TransactionHistoryModal({
             </table>
           </div>
 
+          <Pagination page={txSafePage} pageSize={TX_PAGE_SIZE} total={transactions.length} onPage={setTxPage} noun={t("pagination.transactions", { defaultValue: "transactions" })} />
+
           {/* Footer */}
           <div className="flex shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-6 py-3">
 
@@ -865,12 +891,14 @@ function TransactionHistoryModal({
               {t("shopDetail.showingHistoryFor", { month })}
             </span>
 
-            <button
-              onClick={onClose}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-            >
-              {t("unifiedSale.close")}
-            </button>
+            {!inline && (
+              <button
+                onClick={onClose}
+                className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+              >
+                {t("unifiedSale.close")}
+              </button>
+            )}
 
           </div>
 
@@ -903,13 +931,14 @@ function TransactionHistoryModal({
     const [showCashTransfer, setShowCashTransfer] = useState(false);
     const [showAddStock, setShowAddStock] = useState(false);
     const [showCorrections, setShowCorrections] = useState(false);
-    const [showStockPricing, setShowStockPricing] = useState(false);
-    const [showBusinessLedger, setShowBusinessLedger] = useState(false);
+    // Which one of the three small cards (Stock & Sale Pricing / Stock
+    // Batches / Shop Business Ledger) is expanded below the card row.
+    const [openPanel, setOpenPanel] = useState<"stock" | "batches" | "ledger" | null>(null);
+    const togglePanel = (k: "stock" | "batches" | "ledger") => setOpenPanel((cur) => (cur === k ? null : k));
     const [showAddCustomer, setShowAddCustomer] = useState(false);
     const [showEmergencyTransfer, setShowEmergencyTransfer] = useState(false);
     const [showExpense, setShowExpense] = useState(false);
 
-    const [showTransactions, setShowTransactions] = useState(false);
 
     const [payCustomerTarget, setPayCustomerTarget] =
       useState<ShopSupplyCustomer | null>(null);
@@ -1048,7 +1077,7 @@ function TransactionHistoryModal({
 
     if (loading && !detail) {
       return (
-        <div className="mx-auto w-full max-w-[1600px] px-4 py-8 sm:px-6 lg:px-8 xl:px-10">
+        <div className="w-full px-4 py-8 sm:px-6 lg:px-8 xl:px-10">
           <Panel>
             <div className="flex items-center gap-3 p-8">
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-teal" />
@@ -1161,7 +1190,7 @@ function TransactionHistoryModal({
         {/* MAIN CONTENT                                                       */}
         {/* ------------------------------------------------------------------ */}
 
-        <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
+        <div className="w-full px-4 py-6 sm:px-6 lg:px-8 xl:px-10">
 
           <PageHeader
             eyebrow={t("shopDetail.eyebrow")}
@@ -1389,24 +1418,6 @@ function TransactionHistoryModal({
 
 
             {/* ---------------------------------------------------------------- */}
-            {/* STOCK BATCHES (FIFO BREAKDOWN & INVENTORY FLOW)                  */}
-            {/* ---------------------------------------------------------------- */}
-
-            <ShopStockBatchesPanel
-              batches={batches}
-              tableBatches={filteredBatches ?? batches}
-              totalOpeningStock={s.total_opening_stock}
-              totalNewLoad={s.total_new_load}
-              totalSoldToday={s.total_sales}
-              monthFilter={batchesMonthFilter}
-              onMonthFilterChange={setBatchesMonthFilter}
-              monthOptions={Array.from(
-                new Set(batches.map((b) => toKarachiDateString(b.transaction_date).slice(0, 7)))
-              ).sort((a, b) => (a < b ? 1 : -1))}
-            />
-
-
-            {/* ---------------------------------------------------------------- */}
             {/* CASH FLOW                                                        */}
             {/* ---------------------------------------------------------------- */}
 
@@ -1612,34 +1623,57 @@ function TransactionHistoryModal({
 
 
             {/* ---------------------------------------------------------------- */}
+            {/* DETAIL CARDS — small collapsed cards; click to expand below      */}
+            {/* ---------------------------------------------------------------- */}
+
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-3 no-print">
+              {([
+                { key: "stock" as const, icon: <Package size={20} />, title: t("shopDetail.stockSalePricing"),
+                  desc: t("shopDetail.cardStockDesc", { defaultValue: "Closing stock and saleable weight per product" }) },
+                { key: "batches" as const, icon: <Layers size={20} />, title: t("shopDetail.stockBatches"),
+                  desc: t("shopDetail.cardBatchesDesc", { defaultValue: "FIFO breakdown & inventory flow — oldest batch drains first" }) },
+                { key: "ledger" as const, icon: <BookOpen size={20} />, title: t("shopDetail.shopBusinessLedger"),
+                  desc: t("shopDetail.cardLedgerDesc", { defaultValue: "Shop Business Ledger — live view of today's activity" }) },
+              ]).map((c) => (
+                <button
+                  key={c.key}
+                  onClick={() => togglePanel(c.key)}
+                  className={`flex min-h-[150px] flex-col justify-between rounded-2xl border p-5 text-left shadow-sm transition cursor-pointer hover:-translate-y-0.5 hover:shadow-md ${
+                    openPanel === c.key ? "border-teal bg-teal/5" : "border-slate-200 bg-white hover:border-teal/30"
+                  }`}
+                >
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-600">{c.icon}</div>
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-slate-900">{c.title}</h2>
+                    <p className="mt-1 text-xs leading-5 text-slate-500">{c.desc}</p>
+                  </div>
+                  <span className="text-xs font-semibold text-teal">
+                    {openPanel === c.key ? t("shopDetail.hideDetails") : t("shopDetail.showDetails")}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            {/* ---------------------------------------------------------------- */}
             {/* STOCK / PRODUCT PRICING                                         */}
             {/* ---------------------------------------------------------------- */}
 
-            {s.products.length > 0 && (
+            {openPanel === "stock" && s.products.length > 0 && (
               <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
 
-                <button
-                  onClick={() => setShowStockPricing((v) => !v)}
-                  className="flex w-full items-center justify-between gap-4 border-b border-slate-100 bg-slate-50/60 px-6 py-5 text-left transition hover:bg-slate-100/60 cursor-pointer no-print"
-                >
-                  <div>
-                    <h2 className="font-display text-xl font-bold text-slate-900">
-                      {t("shopDetail.stockSalePricing")}
-                    </h2>
+                <div className="border-b border-slate-100 bg-slate-50/60 px-6 py-5">
+                  <h2 className="font-display text-xl font-bold text-slate-900">
+                    {t("shopDetail.stockSalePricing")}
+                  </h2>
 
-                    <p className="mt-1 text-sm text-slate-500">
-                      {t("shopDetail.stockPricingCaption")}
-                    </p>
-                  </div>
+                  <p className="mt-1 text-sm text-slate-500">
+                    {t("shopDetail.stockPricingCaption")}
+                  </p>
+                </div>
 
-                  <span className="shrink-0 text-xs font-semibold text-teal">
-                    {showStockPricing ? t("shopDetail.hideDetails") : t("shopDetail.showDetails")}
-                  </span>
-                </button>
+                <div className="overflow-x-auto">
 
-                <div className={showStockPricing ? "overflow-x-auto" : "hidden print:block print:overflow-x-auto"}>
-
-                  <table className="w-full min-w-[950px] border-collapse text-sm">
+                  <table className="w-full min-w-[600px] border-collapse text-sm">
 
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50">
@@ -1653,10 +1687,6 @@ function TransactionHistoryModal({
                         </th>
 
                         <th className="px-5 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                          {t("shopDetail.colBoardRateKg")}
-                        </th>
-
-                        <th className="px-5 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                           {t("shopDetail.colPhysical")}
                         </th>
 
@@ -1666,14 +1696,6 @@ function TransactionHistoryModal({
 
                         <th className="px-5 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                           {t("shopDetail.colNetSaleable")}
-                        </th>
-
-                        <th className="px-5 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                          {t("shopDetail.colSaleRate")}
-                        </th>
-
-                        <th className="px-5 py-3 text-right text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                          {t("shopDetail.colTodaysSales")}
                         </th>
 
                       </tr>
@@ -1696,12 +1718,6 @@ function TransactionHistoryModal({
                           </td>
 
                           <td className="px-5 py-4 text-right font-mono text-xs text-slate-600">
-                            {p.board_rate_per_kg
-                              ? `${pkr(p.board_rate_per_kg)}/kg`
-                              : t("shopDetail.notSet")}
-                          </td>
-
-                          <td className="px-5 py-4 text-right font-mono text-xs text-slate-600">
                             {fmtNumber(p.cylinder_weight, 2)} kg
                           </td>
 
@@ -1711,16 +1727,6 @@ function TransactionHistoryModal({
 
                           <td className="px-5 py-4 text-right font-mono text-xs font-semibold text-slate-700">
                             {fmtNumber(p.saleable_kg, 2)} kg
-                          </td>
-
-                          <td className="px-5 py-4 text-right font-mono text-xs text-slate-600">
-                            {p.sale_rate_per_cylinder
-                              ? pkr(p.sale_rate_per_cylinder)
-                              : "—"}
-                          </td>
-
-                          <td className="px-5 py-4 text-right font-mono text-xs font-bold text-brand-green">
-                            {pkr(p.todays_sales_amount)}
                           </td>
 
                         </tr>
@@ -1736,16 +1742,32 @@ function TransactionHistoryModal({
             )}
 
 
+            {openPanel === "batches" && (
+            <ShopStockBatchesPanel
+              alwaysExpanded
+              batches={batches}
+              tableBatches={filteredBatches ?? batches}
+              totalOpeningStock={s.total_opening_stock}
+              totalNewLoad={s.total_new_load}
+              totalSoldToday={s.total_sales}
+              monthFilter={batchesMonthFilter}
+              onMonthFilterChange={setBatchesMonthFilter}
+              monthOptions={Array.from(
+                new Set(batches.map((b) => toKarachiDateString(b.transaction_date).slice(0, 7)))
+              ).sort((a, b) => (a < b ? 1 : -1))}
+            />
+            )}
+
+
             {/* ---------------------------------------------------------------- */}
             {/* BUSINESS LEDGER                                                  */}
             {/* ---------------------------------------------------------------- */}
 
-            {ledger && ledger.rows.length > 0 && (
+            {openPanel === "ledger" && ledger && ledger.rows.length > 0 && (
               <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
 
-                <button
-                  onClick={() => setShowBusinessLedger((v) => !v)}
-                  className="flex w-full flex-col gap-4 border-b border-slate-200 bg-white px-6 py-5 text-left transition hover:bg-slate-50/60 cursor-pointer no-print lg:flex-row lg:items-center lg:justify-between"
+                <div
+                  className="flex w-full flex-col gap-4 border-b border-slate-200 bg-white px-6 py-5 text-left lg:flex-row lg:items-center lg:justify-between"
                 >
 
                   <div className="flex items-start gap-3">
@@ -1788,17 +1810,13 @@ function TransactionHistoryModal({
                       </div>
                     </div>
 
-                    <span className="shrink-0 text-xs font-semibold text-teal">
-                      {showBusinessLedger ? t("shopDetail.hideDetails") : t("shopDetail.showDetails")}
-                    </span>
-
                   </div>
 
-                </button>
+                </div>
 
 
                 {/* Excel-style table */}
-                <div className={showBusinessLedger ? "overflow-x-auto" : "hidden print:block print:overflow-x-auto"}>
+                <div className="overflow-x-auto">
 
                   <table className="w-full min-w-[1050px] border-collapse text-sm">
 
@@ -1972,7 +1990,7 @@ function TransactionHistoryModal({
 
                 </div>
 
-                <div className={`flex flex-col gap-2 border-t border-slate-200 bg-slate-50/60 px-6 py-3 sm:flex-row sm:items-center sm:justify-between ${showBusinessLedger ? "" : "hidden print:flex"}`}>
+                <div className={`flex flex-col gap-2 border-t border-slate-200 bg-slate-50/60 px-6 py-3 sm:flex-row sm:items-center sm:justify-between `}>
 
                   <span className="text-xs text-slate-500">
                     {t("shopDetail.showingAllEntries")}
@@ -1986,6 +2004,27 @@ function TransactionHistoryModal({
 
               </section>
             )}
+
+
+            {/* ---------------------------------------------------------------- */}
+            {/* TRANSACTION HISTORY — always visible, inline                      */}
+            {/* ---------------------------------------------------------------- */}
+
+            <TransactionHistoryModal
+              inline
+              shopId={shopId}
+              shopName={detail.customer.name}
+              transactions={detail.transactions}
+              month={month}
+              setMonth={setMonth}
+              onClose={() => {}}
+              onCorrect={openCorrect}
+              correctLoading={correctLoading}
+              companies={companies}
+              accounts={accounts}
+              categories={expenseCategories}
+              employees={employees}
+            />
 
 
             {/* ---------------------------------------------------------------- */}
@@ -2006,115 +2045,6 @@ function TransactionHistoryModal({
 
 
               <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-
-                {/* RECENT TRANSACTIONS */}
-                <button
-                  onClick={() => setShowTransactions(true)}
-                  className="
-                    group
-                    rounded-2xl
-                    border border-slate-200
-                    bg-white
-                    p-6
-                    text-left
-                    shadow-sm
-                    transition-all
-                    hover:-translate-y-0.5
-                    hover:border-teal/30
-                    hover:shadow-md
-                    cursor-pointer
-                  "
-                >
-
-                  <div className="flex items-start justify-between">
-
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-teal/10 text-teal">
-                      <Receipt size={20} />
-                    </div>
-
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition group-hover:translate-x-1 group-hover:text-teal">
-                      <ChevronRight size={19} />
-                    </div>
-
-                  </div>
-
-                  <div className="mt-5">
-
-                    <div className="flex items-center gap-2">
-
-                      <h3 className="font-display text-lg font-bold text-slate-900">
-                        {t("shopDetail.recentTransactions")}
-                      </h3>
-
-                      <span className="rounded-full bg-slate-100 px-2.5 py-1 font-mono text-[10px] font-semibold text-slate-500">
-                        {detail.transactions.length}
-                      </span>
-
-                    </div>
-
-                    <p className="mt-1 max-w-xl text-sm leading-6 text-slate-500">
-                      {t("shopDetail.recentTransactionsCaption")}
-                    </p>
-
-                  </div>
-
-
-                  {/* § Activity Records — fully visible, not a 3-item
-                      compact preview (unlike Supply Customers alongside
-                      it, unchanged) — every transaction for the loaded
-                      month renders here; scrolls instead of growing the
-                      page unbounded on a busy month. */}
-                  <div className="mt-5 max-h-[420px] space-y-3 overflow-y-auto border-t border-slate-100 pt-4">
-
-                    {detail.transactions.map((row) => (
-                      <div
-                        key={row.ref_id}
-                        className="flex items-center justify-between gap-4"
-                      >
-
-                        <div className="min-w-0">
-
-                          <div className="truncate text-xs font-semibold text-slate-700">
-                            {row.description ||
-                              transactionLabel(row.kind, t)}
-                          </div>
-
-                          <div className="mt-1 font-mono text-[10px] text-slate-400">
-                            {fmtTime(row.date)} · {row.display_id}
-                          </div>
-
-                        </div>
-
-                        <div className="shrink-0 font-mono text-xs font-semibold text-slate-700">
-                          {row.amount ? pkr(row.amount) : "—"}
-                        </div>
-
-                      </div>
-                    ))}
-
-                    {!detail.transactions.length && (
-                      <div className="py-3 text-xs text-slate-400">
-                        {t("customerLedger.noTransactionsThisMonth")}
-                      </div>
-                    )}
-
-                  </div>
-
-
-                  <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4">
-
-                    <span className="text-xs font-medium text-slate-500">
-                      {t("shopDetail.totalRecords", { count: detail.transactions.length })}
-                    </span>
-
-                    <span className="text-xs font-semibold text-teal">
-                      {t("shopDetail.viewFullHistory")}
-                    </span>
-
-                  </div>
-
-                </button>
-
 
                 {/* SUPPLY CUSTOMERS */}
                 <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -2379,24 +2309,6 @@ function TransactionHistoryModal({
         {/* -------------------------------------------------------------------- */}
         {/* MODALS                                                               */}
         {/* -------------------------------------------------------------------- */}
-
-{showTransactions && (
-  <TransactionHistoryModal
-    shopId={shopId}
-    shopName={detail.customer.name}
-    transactions={detail.transactions}
-    month={month}
-    setMonth={setMonth}
-    onClose={() => setShowTransactions(false)}
-    onCorrect={openCorrect}
-    correctLoading={correctLoading}
-    companies={companies}
-    accounts={accounts}
-    categories={expenseCategories}
-    employees={employees}
-  />
-)}
-
 
         {showPay && (
           <ReceivePaymentModal

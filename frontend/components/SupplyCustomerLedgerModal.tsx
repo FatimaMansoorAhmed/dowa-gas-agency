@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { X, Search, Banknote, Printer, Share2, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Th, Td, Eyebrow, BalanceTag, Button } from "./ui";
+import Pagination from "./Pagination";
 import { api, apiErrorMessage } from "@/lib/api";
 import { pkr, fmtTime, resolveAccountLabel } from "@/lib/format";
 import { supplyCustomerDeleteMessage } from "@/lib/deleteConfirm";
@@ -172,6 +173,17 @@ export default function SupplyCustomerLedgerModal({
 
   const selected = customers.find((c) => c.id === selectedId) || null;
 
+  // Client-side pagination (10/page), display only — Statement download/share use the
+  // backend's full-customer PDF. Page resets on customer switch; safePage steps back if
+  // a deletion/correction leaves the current page empty.
+  const LEDGER_PAGE_SIZE = 10;
+  const [ledgerPage, setLedgerPage] = useState(1);
+  useEffect(() => { setLedgerPage(1); }, [selectedId]);
+  const ledgerRows = ledger?.rows ?? [];
+  const ledgerPageCount = Math.max(1, Math.ceil(ledgerRows.length / LEDGER_PAGE_SIZE));
+  const ledgerSafePage = Math.min(ledgerPage, ledgerPageCount);
+  const pagedLedgerRows = ledgerRows.slice((ledgerSafePage - 1) * LEDGER_PAGE_SIZE, ledgerSafePage * LEDGER_PAGE_SIZE);
+
   // Delete Supply Customer — owner-only on the server; the confirm text
   // states the exact balance being written off. History stays.
   const handleDelete = async () => {
@@ -253,7 +265,7 @@ export default function SupplyCustomerLedgerModal({
           two "browse a ledger" modals. w-full + the overlay's own p-3
           sm:p-5 gutter (unchanged) still keep this fully responsive down
           to small screens — only the upper bound grew. */}
-      <div className="w-full max-w-[1500px] max-h-[92vh] overflow-hidden bg-white rounded-xl shadow-2xl flex flex-col">
+      <div className="w-[96vw] max-w-[1440px] max-h-[92vh] overflow-hidden bg-white rounded-xl shadow-2xl flex flex-col">
         <div className="flex items-center justify-between px-5 py-4 border-b border-hairline shrink-0">
           <div>
             <Eyebrow>{t("modals.supplyCustomerLedger")}</Eyebrow>
@@ -268,7 +280,7 @@ export default function SupplyCustomerLedgerModal({
 
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
           {/* Customer list */}
-          <div className="w-full sm:w-[260px] shrink-0 border-b sm:border-b-0 sm:border-r border-hairline flex flex-col overflow-hidden max-h-[220px] sm:max-h-none">
+          <div className="w-full sm:w-[200px] shrink-0 border-b sm:border-b-0 sm:border-r border-hairline flex flex-col overflow-hidden max-h-[220px] sm:max-h-none">
             <div className="p-3 border-b border-hairline">
               <div className="relative">
                 <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-steel" />
@@ -382,8 +394,11 @@ export default function SupplyCustomerLedgerModal({
                       </div>
                     </div>
 
-                    <div className="mt-5 overflow-x-auto">
-                      <table className="w-full min-w-[900px] border-collapse">
+                    {/* Fits the pane with no horizontal scroll: table-auto, compact cells,
+                        wrapping Date/Description/Settlement + headers; nowrap only on ID and the
+                        numeric columns (4-9 Rate..Payment, 11 Balance) so figures never break. */}
+                    <div className="mt-5 overflow-x-auto [&_th]:!px-2 [&_td]:!px-2 [&_th]:!text-[10px] [&_th]:whitespace-normal [&_th]:leading-tight [&_td]:!text-xs [&_td]:whitespace-normal [&_td]:leading-snug [&_td:nth-child(2)]:whitespace-nowrap [&_td:nth-child(n+4):nth-child(-n+9)]:whitespace-nowrap [&_td:nth-child(11)]:whitespace-nowrap [&_td:nth-child(3)]:min-w-[130px]">
+                      <table className="w-full table-auto border-collapse">
                         <thead>
                           <tr className="border-b border-hairline text-left">
                             <Th>{t("customerLedger.colDate")}</Th>
@@ -400,7 +415,7 @@ export default function SupplyCustomerLedgerModal({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-hairline">
-                          {ledger.rows.map((r) => (
+                          {pagedLedgerRows.map((r) => (
                             <tr key={r.ref_id} className="hover:bg-paper/60 transition-colors">
                               <Td mono>{fmtTime(r.date)}</Td>
                               <Td mono>{r.display_id}</Td>
@@ -436,6 +451,7 @@ export default function SupplyCustomerLedgerModal({
                         </tbody>
                       </table>
                     </div>
+                    <Pagination page={ledgerSafePage} pageSize={LEDGER_PAGE_SIZE} total={ledgerRows.length} onPage={setLedgerPage} noun={t("pagination.transactions", { defaultValue: "transactions" })} />
                   </>
                 )}
               </>

@@ -329,11 +329,14 @@ function UnifiedSaleBody() {
   // base. totalSelling (raw, pre-discount) stays what the backend keeps as
   // total_selling_amount; only the grand total reflects discount + GST.
   const effectiveDiscountRate = discountEnabled ? parseFloat(discountRate) || 0 : 0;
-  const discountAmount = totalSelling * (effectiveDiscountRate / 100);
-  const discountedBase = totalSelling - discountAmount;
+  // Delivery is tax-inclusive and flat: discount/GST apply to the goods only,
+  // delivery is added back unchanged (matches utils.compute_unified_sale_totals).
+  const goodsTotal = totalSelling - deliveryChargesNum;
+  const discountAmount = goodsTotal * (effectiveDiscountRate / 100);
+  const discountedBase = goodsTotal - discountAmount;
   const effectiveGstRate = gstEnabled ? parseFloat(gstRate) || 0 : 0;
   const gstAmount = discountedBase * (effectiveGstRate / 100);
-  const grandTotalWithGst = discountedBase + gstAmount;
+  const grandTotalWithGst = discountedBase + gstAmount + deliveryChargesNum;
 
   const totalCreditNum = parseFloat(totalCreditReceived) || 0;
   const homeExpenseNum = homeExpenseLinesTotal(homeExpenseLines);
@@ -1422,7 +1425,7 @@ function UnifiedSaleBody() {
                       <span className="font-mono text-[10.5px] text-[#9FD8D8] tracking-wide uppercase">
                         {discountEnabled && effectiveDiscountRate > 0 ? t("unifiedSale.subtotal") : t("unifiedSale.valueExclTax")}
                       </span>
-                      <span className="font-display font-semibold text-sm text-white">{pkr(totalSelling)}</span>
+                      <span className="font-display font-semibold text-sm text-white">{pkr(goodsTotal)}</span>
                     </div>
                     {discountEnabled && effectiveDiscountRate > 0 && (
                       <>
@@ -1448,6 +1451,14 @@ function UnifiedSaleBody() {
                           GST @ {gstRate}% (+)
                         </span>
                         <span className="font-display font-semibold text-sm text-white">{pkr(gstAmount)}</span>
+                      </div>
+                    )}
+                    {deliveryChargesNum > 0 && (
+                      <div className="flex justify-between items-center">
+                        <span className="font-mono text-[10.5px] text-[#9FD8D8] tracking-wide uppercase">
+                          {t("unifiedSale.deliveryChargesLabel")} (incl. tax)
+                        </span>
+                        <span className="font-display font-semibold text-sm text-white">{pkr(deliveryChargesNum)}</span>
                       </div>
                     )}
                     <div className="flex justify-between items-center border-t border-white/20 pt-1 mt-0.5">

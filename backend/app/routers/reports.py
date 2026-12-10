@@ -18,11 +18,13 @@ router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[Depends(re
 STORAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "generated_reports")
 
 
-@router.get("", response_model=list[schemas.GeneratedReportOut])
+@router.get("", response_model=schemas.GeneratedReportPageOut)
 def list_reports(
     report_type: str | None = Query(None),
     date_from: str | None = Query(None, description="YYYY-MM-DD"),
     date_to: str | None = Query(None, description="YYYY-MM-DD"),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
     q = db.query(models.GeneratedReport)
@@ -32,7 +34,14 @@ def list_reports(
         q = q.filter(models.GeneratedReport.business_date >= date_from)
     if date_to:
         q = q.filter(models.GeneratedReport.business_date <= date_to)
-    return q.order_by(models.GeneratedReport.generated_at.desc()).all()
+    total = q.count()
+    # id as a tie-breaker keeps page boundaries stable when generated_at ties
+    # (an English + Urdu pair is generated together).
+    items = (
+        q.order_by(models.GeneratedReport.generated_at.desc(), models.GeneratedReport.id)
+        .offset(offset).limit(limit).all()
+    )
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/daily/{business_date}/data", response_model=schemas.DailyReportDataOut)

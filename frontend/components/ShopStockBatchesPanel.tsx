@@ -34,8 +34,9 @@ function dateOnly(iso: string) {
  * "what's left right now" means). */
 export default function ShopStockBatchesPanel({
   batches, tableBatches, totalOpeningStock, totalNewLoad, totalSoldToday,
-  monthFilter, onMonthFilterChange, monthOptions,
+  monthFilter, onMonthFilterChange, monthOptions, alwaysExpanded = false,
 }: {
+  alwaysExpanded?: boolean; // true when a parent card already controls open/closed
   batches: ShopStockBatch[];
   tableBatches: ShopStockBatch[];
   totalOpeningStock: string; // detail.stock.total_opening_stock — carried over, derived from history
@@ -50,7 +51,13 @@ export default function ShopStockBatchesPanel({
   // not something that needs to be visible on every page load. Still
   // renders in full for print, matching the Correction History pattern
   // this mirrors (hidden print:block on the collapsed content).
-  const [expanded, setExpanded] = useState(false);
+  const [expandedState, setExpanded] = useState(false);
+  const expanded = alwaysExpanded || expandedState;
+  const PAGE_SIZE = 15;
+  const [page, setPage] = useState(0);
+  const pageCount = Math.max(1, Math.ceil(tableBatches.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount - 1);
+  const pagedBatches = tableBatches.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
   const carriedOver = parseFloat(totalOpeningStock) || 0;
   const todaysLoaded = parseFloat(totalNewLoad) || 0;
   const totalAvailable = carriedOver + todaysLoaded;
@@ -64,7 +71,7 @@ export default function ShopStockBatchesPanel({
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <button
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => { if (!alwaysExpanded) setExpanded((v) => !v); }}
         className="flex w-full items-center justify-between gap-4 border-b border-slate-100 bg-slate-50/60 px-6 py-5 text-left transition hover:bg-slate-100/60 cursor-pointer no-print"
       >
         <div className="flex items-center gap-3">
@@ -82,9 +89,11 @@ export default function ShopStockBatchesPanel({
           </div>
         </div>
 
-        <span className="shrink-0 text-xs font-semibold text-teal">
-          {expanded ? t("shopDetail.hideDetails") : t("shopDetail.showDetails")}
-        </span>
+        {!alwaysExpanded && (
+          <span className="shrink-0 text-xs font-semibold text-teal">
+            {expanded ? t("shopDetail.hideDetails") : t("shopDetail.showDetails")}
+          </span>
+        )}
       </button>
 
       {/* Printed in full regardless of expanded state (hidden print:block),
@@ -164,7 +173,7 @@ export default function ShopStockBatchesPanel({
                 </td>
               </tr>
             ) : (
-              tableBatches.map((b, index) => {
+              pagedBatches.map((b, index) => {
                 const received = parseFloat(b.quantity_received);
                 const remaining = parseFloat(b.quantity_remaining);
                 const consumed = received - remaining;
@@ -215,6 +224,20 @@ export default function ShopStockBatchesPanel({
           </tbody>
         </table>
       </div>
+
+        {pageCount > 1 && (
+          <div className="flex items-center justify-between border-t border-slate-200 bg-white px-6 py-3 no-print">
+            <span className="font-mono text-[11px] text-slate-500">
+              {safePage + 1} / {pageCount} · {tableBatches.length}
+            </span>
+            <div className="flex gap-2">
+              <button onClick={() => setPage(Math.max(0, safePage - 1))} disabled={safePage === 0}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40 cursor-pointer">‹</button>
+              <button onClick={() => setPage(Math.min(pageCount - 1, safePage + 1))} disabled={safePage >= pageCount - 1}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 disabled:opacity-40 cursor-pointer">›</button>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50/60 px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
           <span className="text-xs text-slate-500">

@@ -13,7 +13,7 @@ from app.deps import require_active_user, require_csrf
 from app.reporting.invoice_pdf import render_unified_sale_invoice_pdf
 from app.timezone import KARACHI_TZ
 from app.utils import (
-    next_display_id, resolve_account_or_bucket, compute_sale_totals, resync_unified_sale_batch_totals,
+    next_display_id, resolve_account_or_bucket, compute_sale_totals, compute_unified_sale_totals, resync_unified_sale_batch_totals,
     is_salary_category, apply_salary_expense_if_needed,
 )
 from app.routers.payments import _reverse_payment
@@ -472,9 +472,10 @@ def create_unified_sale(
         # approve_unified_sale_sale posts to the customer's balance/ledger.
         # Discount (§ Discount, optional) applies FIRST, GST then runs on the
         # discounted base — total_selling_amount itself is never reduced.
-        totals = compute_sale_totals(
-            total_selling_amount, payload.discount_enabled, payload.discount_rate,
-            payload.gst_enabled, payload.gst_rate,
+        # Delivery is tax-inclusive and flat: discount/GST apply to the goods only.
+        totals = compute_unified_sale_totals(
+            total_selling_amount - payload.delivery_charges, payload.delivery_charges,
+            payload.discount_enabled, payload.discount_rate, payload.gst_enabled, payload.gst_rate,
         )
         gst_enabled, gst_rate, gst_amount, grand_total = (
             totals["gst_enabled"], totals["gst_rate"], totals["gst_amount"], totals["grand_total"]
@@ -560,9 +561,10 @@ def edit_unified_sale(
         # GST on Sale, extended to Unified Sale (§ GST on Sale) — recomputed
         # from this edit's own total_selling_amount/gst_rate, same as every
         # other field here being fully replaced by the edit, not patched.
-        totals = compute_sale_totals(
-            total_selling_amount, payload.discount_enabled, payload.discount_rate,
-            payload.gst_enabled, payload.gst_rate,
+        # Delivery is tax-inclusive and flat: discount/GST apply to the goods only.
+        totals = compute_unified_sale_totals(
+            total_selling_amount - payload.delivery_charges, payload.delivery_charges,
+            payload.discount_enabled, payload.discount_rate, payload.gst_enabled, payload.gst_rate,
         )
         gst_enabled, gst_rate, gst_amount, grand_total = (
             totals["gst_enabled"], totals["gst_rate"], totals["gst_amount"], totals["grand_total"]

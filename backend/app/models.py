@@ -1569,6 +1569,9 @@ class ShopSupplyCustomer(Base):
     name = Column(String, nullable=False)
     mobile = Column(String, nullable=True)
     address = Column(String, nullable=True)
+    ntn = Column(String, nullable=True)
+    gst_no = Column(String, nullable=True)
+    cnic = Column(String, nullable=True)
 
     opening_balance = Column(Numeric(14, 2), nullable=False, default=0)
     current_balance = Column(Numeric(14, 2), nullable=False, default=0)  # receivable OWED TO the shop

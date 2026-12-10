@@ -632,9 +632,11 @@ export const api = {
   },
   // Daily PDF Reports (§5, §6, §7, §8).
   reports: {
-    list: (params?: { report_type?: string; date_from?: string; date_to?: string }) => {
-      const q = new URLSearchParams(params as Record<string, string>).toString();
-      return request<GeneratedReport[]>(`/reports${q ? `?${q}` : ""}`);
+    list: (params?: { report_type?: string; date_from?: string; date_to?: string; limit?: number; offset?: number }) => {
+      const q = new URLSearchParams(
+        Object.entries(params ?? {}).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])
+      ).toString();
+      return request<{ items: GeneratedReport[]; total: number; limit: number; offset: number }>(`/reports${q ? `?${q}` : ""}`);
     },
     get: (id: string) => request<GeneratedReport>(`/reports/${id}`),
     // Powers the Daily Activity screen/print AND is what the PDF is
@@ -773,7 +775,8 @@ export const api = {
         request<{ deleted: boolean; name: string }>(`/shops/customers/${supplyCustomerId}`, { method: "DELETE" }),
       list: (shopId: string) => request<ShopSupplyCustomer[]>(`/shops/${shopId}/customers`),
       create: (shopId: string, payload: {
-        name: string; mobile?: string; address?: string; opening_balance?: number; entered_by: string;
+        name: string; mobile?: string; address?: string; ntn?: string; gst_no?: string; cnic?: string;
+        opening_balance?: number; entered_by: string;
       }) => request<ShopSupplyCustomer>(`/shops/${shopId}/customers`, { method: "POST", body: JSON.stringify(payload) }),
       get: (supplyCustomerId: string) => request<ShopSupplyCustomer>(`/shops/customers/${supplyCustomerId}`),
       ledger: (supplyCustomerId: string) => request<ShopSupplyCustomerLedgerOut>(`/shops/customers/${supplyCustomerId}/ledger`),

@@ -8,6 +8,7 @@ import { api, apiErrorMessage } from "@/lib/api";
 import { normalizePkPhone, isStoredE164 } from "@/lib/phone";
 import { useAuth } from "@/lib/auth";
 import { fmtTime, todayLocalInput } from "@/lib/format";
+import Pagination from "@/components/Pagination";
 import type { GeneratedReport, WhatsAppStatus, WhatsAppRecipient, WhatsAppSendLog } from "@/lib/types";
 
 /** § WhatsApp Report Recipients — the allowlist a number must be on to
@@ -199,11 +200,27 @@ function ReportsBody() {
   const [rowMessage, setRowMessage] = useState<Record<string, string>>({});
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
-  const load = () => {
+  // Server-side pagination (20/page). load() re-fetches the CURRENT page, so
+  // generate / regenerate / send keep you where you were.
+  const PAGE_SIZE = 20;
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const load = (p: number = page) => {
     setLoading(true);
-    api.reports.list().then(setReports).finally(() => setLoading(false));
+    api.reports
+      .list({ limit: PAGE_SIZE, offset: (p - 1) * PAGE_SIZE })
+      .then((res) => {
+        // Past the last page (rows removed) -> step back to the last valid page.
+        if (res.items.length === 0 && res.total > 0 && p > 1) {
+          setPage(Math.ceil(res.total / PAGE_SIZE));
+          return;
+        }
+        setReports(res.items);
+        setTotal(res.total);
+      })
+      .finally(() => setLoading(false));
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(page); }, [page]);
 
   const handleGenerate = async () => {
     if (!user) return;
@@ -366,6 +383,7 @@ function ReportsBody() {
           </table>
           </div>
         )}
+        <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} noun={t("pagination.reports", { defaultValue: "reports" })} />
       </Panel>
     </div>
   );

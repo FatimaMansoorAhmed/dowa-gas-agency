@@ -18,6 +18,9 @@ export default function AddSupplyCustomerModal({
   const [name, setName] = useState("");
   const [mobile, setMobile] = useState("");
   const [address, setAddress] = useState("");
+  const [ntn, setNtn] = useState("");
+  const [gstNo, setGstNo] = useState("");
+  const [cnic, setCnic] = useState("");
   const [openingBalance, setOpeningBalance] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +34,9 @@ export default function AddSupplyCustomerModal({
         name: name.trim(),
         mobile: mobile.trim() || undefined,
         address: address.trim() || undefined,
+        ntn: ntn.trim() || undefined,
+        gst_no: gstNo.trim() || undefined,
+        cnic: cnic.trim() || undefined,
         opening_balance: parseFloat(openingBalance) || 0,
         entered_by: user.name,
       });
@@ -58,6 +64,15 @@ export default function AddSupplyCustomerModal({
           </Field>
           <Field label={t("modals.addressOptional")}>
             <input value={address} onChange={(e) => setAddress(e.target.value)} className={inputClass} />
+          </Field>
+          <Field label="NTN (optional)">
+            <input value={ntn} onChange={(e) => setNtn(e.target.value)} className={inputClass} />
+          </Field>
+          <Field label="GST No. (optional)">
+            <input value={gstNo} onChange={(e) => setGstNo(e.target.value)} className={inputClass} />
+          </Field>
+          <Field label="CNIC (optional)">
+            <input value={cnic} onChange={(e) => setCnic(e.target.value)} className={inputClass} />
           </Field>
           <Field label={t("modals.openingBalance")}>
             <input type="number" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} placeholder="0" className={inputClass} />

@@ -342,6 +342,10 @@ _NEW_COLUMNS: list[tuple[str, str, str]] = [
     # from a shop that never used it, and unfairly blocking a legitimate
     # future correction for pre-existing shops isn't the intent here).
     ("customers", "initial_stock_added", "BOOLEAN NOT NULL DEFAULT false"),
+    # Shop Sale Invoice "Purchaser's Detail" box — all optional.
+    ("shop_supply_customers", "ntn", "VARCHAR"),
+    ("shop_supply_customers", "gst_no", "VARCHAR"),
+    ("shop_supply_customers", "cnic", "VARCHAR"),
 ]
 
 

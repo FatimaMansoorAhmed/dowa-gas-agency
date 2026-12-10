@@ -536,166 +536,324 @@ def render_unified_sale_invoice_pdf(batch, sales: list, generated_by: str, gener
     individually) — only the invoice/presentation layer is unified here."""
     customer = batch.customer
     plant = batch.company
-
-    party_lines = []
-    if customer:
-        if customer.mobile:
-            party_lines.append(customer.mobile)
-        addr_bits = [b for b in [customer.address, customer.city_area] if b]
-        if addr_bits:
-            party_lines.append(", ".join(addr_bits))
-    if plant:
-        party_lines.append(f"Plant: {plant.name}")
-    elif batch.company_label:
-        party_lines.append(f"Plant: {batch.company_label}")
-
-    details_rows = [
-        ("Invoice No", batch.display_id),
-        ("Date", batch.date.strftime("%Y-%m-%d")),
-        ("Gate Pass No", batch.gate_pass_no),
-        ("Vehicle No", batch.vehicle_no),
-    ]
+    addr = ", ".join(b for b in [getattr(customer, "address", None), getattr(customer, "city_area", None)] if b) if customer else ""
+    pairs = [("Name", customer.name if customer else (batch.customer_label or "-")), ("Address", addr),
+             ("Tel", customer.mobile if customer else None)]
+    plant_name = plant.name if plant else batch.company_label
+    meta_rows = [("Invoice No", batch.display_id), ("Date", batch.date.strftime("%Y-%m-%d")),
+                 ("Gate Pass No", batch.gate_pass_no or "-"), ("Vehicle No", batch.vehicle_no or "-"),
+                 ("Plant", plant_name or "-")]
 
     active_sales = [s for s in sales if s.status == "active"]
-    items_rows = []
+    lines = []
     for s in active_sales:
-        product = s.product
         rate = s.rate_per_cylinder if s.rate_per_cylinder is not None else s.rate_per_kg
-        items_rows.append([product.name if product else "-", _fmt_amount(s.quantity), _fmt_amount(rate), _fmt_amount(s.total_amount)])
+        lines.append(dict(name=s.product.name if s.product else "-", qty=_fmt_amount(s.quantity), rate=_fmt_amount(rate), amount=Decimal(s.total_amount)))
     if batch.delivery_charges:
-        items_rows.append(["Delivery Charges", "-", "-", _fmt_amount(batch.delivery_charges)])
-    if not items_rows:
-        # A pure-settlement batch (no items, credit-only) has nothing to
-        # list — still render a valid (if empty-looking) table rather than
-        # letting _build's single-row auto-wrap misinterpret an empty list.
-        items_rows.append(["-", "-", "-", "-"])
+        lines.append(dict(name="Delivery Charges", delivery=Decimal(batch.delivery_charges)))
+    if not lines:
+        lines.append(dict(name="-", qty="-", rate="-", amount=Decimal(0)))
 
-    # GST on Sale, extended to Unified Sale (§ GST on Sale) — same Value
-    # Excl. Tax / GST / Grand Total breakdown as the plain Sale invoice,
-    # keyed off the BATCH's own total_selling_amount/gst_amount/grand_total
-    # (never a sum of the child Sales' own totals, which carry no GST
-    # individually).
-    totals = _sale_totals_rows(batch)
+    # Discount / GST are stored on the BATCH (one rate for the whole invoice;
+    # child Sales carry none). Each line's Disc Amt / GST Amt is that same
+    # batch rate applied to the line (GST on the discounted value, as
+    # compute_sale_totals does); the last line absorbs any paisa rounding so
+    # the columns add up exactly to the batch's stored discount/GST/grand total.
+    has_disc = bool(getattr(batch, "discount_enabled", False) and batch.discount_rate is not None and batch.discount_amount)
+    has_gst = bool(batch.gst_enabled and batch.gst_rate is not None)
+    q2 = Decimal("0.01")
+    # Delivery Charges are tax-inclusive and flat (utils.compute_unified_sale_totals):
+    # they sit in their own column and get no discount/GST, so only goods rows
+    # are allocated below.
+    goods = [l for l in lines if "delivery" not in l]
+    for ln in goods:
+        ln["disc"] = (ln["amount"] * Decimal(batch.discount_rate) / 100).quantize(q2) if has_disc else Decimal(0)
+        ln["gst"] = ((ln["amount"] - ln["disc"]) * Decimal(batch.gst_rate) / 100).quantize(q2) if has_gst else Decimal(0)
+    if goods:
+        if has_disc:
+            goods[-1]["disc"] += Decimal(batch.discount_amount) - sum(l["disc"] for l in goods)
+        if has_gst:
+            goods[-1]["gst"] += Decimal(batch.gst_amount) - sum(l["gst"] for l in goods)
+    goods_excl = sum((l["amount"] - l["disc"] for l in goods), Decimal(0))
+    delivery_total = Decimal(batch.delivery_charges or 0)
+    final_amount = Decimal(batch.grand_total) if batch.grand_total is not None else (
+        goods_excl + sum((l["gst"] for l in goods), Decimal(0)) + delivery_total)
+    tax_line = None
+    if has_gst:
+        tax_line = f"Sale @{_fmt_amount(batch.gst_rate)}% = {_fmt_amount(goods_excl)} | GST = {_fmt_amount(batch.gst_amount)}"
+    if delivery_total:
+        tax_line = (tax_line + " | " if tax_line else "") + f"Delivery (incl. tax) = {_fmt_amount(delivery_total)}"
 
-    return _build(
-        "Sales Invoice", "Bill To", [customer.name if customer else (batch.customer_label or "-")] + party_lines, details_rows,
-        ["Description", "Qty", "Rate", "Amount"], items_rows, totals, batch.entered_by, batch.notes,
-        generated_by, generated_at,
-    )
+    make_items = lambda st: _tax_items_grid(st, lines, batch.discount_rate if has_disc else None, batch.gst_rate if has_gst else None,
+                                            delivery_col=bool(delivery_total))
+
+    return _grid_invoice("Sales Invoice", pairs, meta_rows, make_items, tax_line, final_amount,
+                         batch.entered_by, generated_by, generated_at)
 
 
 def render_payment_invoice_pdf(payment, generated_by: str, generated_at: str) -> bytes:
     customer = payment.customer
-
-    party_lines = []
-    if customer and customer.mobile:
-        party_lines.append(customer.mobile)
-
-    details_rows = [
-        ("Receipt No", payment.display_id),
-        ("Date", payment.date.strftime("%Y-%m-%d")),
-        ("Method", (payment.method or "-").replace("_", " ").title()),
-        ("Account", payment.account.name if payment.account else "-"),
-        ("Reference No", payment.reference_no),
-    ]
-
-    description = f"Payment received against Sale #{payment.sale.display_id}" if payment.sale else "Payment received"
-    items_row = [description, "1", _fmt_amount(payment.amount), _fmt_amount(payment.amount)]
-
-    notes = payment.notes
-    if payment.excess_amount:
-        extra = f"Excess (advance/credit): {_fmt_amount(payment.excess_amount)}"
-        notes = f"{notes} — {extra}" if notes else extra
-
-    return _build(
-        "Payment Receipt", "Received From", [customer.name if customer else (payment.customer_label or "-")] + party_lines, details_rows,
-        ["Description", "Qty", "Rate", "Amount"], items_row, payment.amount, payment.received_by or payment.entered_by, notes,
-        generated_by, generated_at,
-    )
+    addr = ", ".join(b for b in [getattr(customer, "address", None), getattr(customer, "city_area", None)] if b) if customer else ""
+    pairs = [("Name", customer.name if customer else (payment.customer_label or "-")), ("Address", addr),
+             ("Tel", customer.mobile if customer else None)]
+    meta_rows = [("Receipt No", payment.display_id), ("Date", payment.date.strftime("%Y-%m-%d")),
+                 ("Method", (payment.method or "-").replace("_", " ").title()),
+                 ("Account", payment.account.name if payment.account else "-"), ("Reference No", payment.reference_no or "-")]
+    lines = [(f"Payment received against Sale #{payment.sale.display_id}" if payment.sale else "Payment received", _fmt_amount(payment.amount))]
+    make_items = lambda st: _items_grid(st, ["Description", "Amount"], [152, 30], lines, [("Total", _fmt_amount(payment.amount))], body_mm=45)
+    return _grid_invoice("Payment Receipt", pairs, meta_rows, make_items, None, payment.amount,
+                         payment.received_by or payment.entered_by, generated_by, generated_at,
+                         terms=RECEIPT_TERMS, total_label="AMOUNT RECEIVED")
 
 
 def render_purchase_invoice_pdf(purchase, generated_by: str, generated_at: str) -> bytes:
-    plant = purchase.company
-    product = purchase.product
-
-    details_rows = [
-        ("Invoice No", purchase.display_id),
-        ("Date", purchase.date.strftime("%Y-%m-%d")),
-        ("Gate Pass No", purchase.gate_pass_no),
-        ("Vehicle No", purchase.vehicle_no),
-        ("Driver", f"{purchase.driver_name}{f' ({purchase.driver_contact})' if purchase.driver_contact else ''}" if purchase.driver_name else None),
-    ]
-
+    plant, product = purchase.company, purchase.product
+    pairs = [("Name", plant.name if plant else (purchase.company_label or "-")), ("Tel", getattr(plant, "mobile", None))]
+    driver = None
+    if purchase.driver_name:
+        driver = purchase.driver_name + (f" ({purchase.driver_contact})" if purchase.driver_contact else "")
+    meta_rows = [("Invoice No", purchase.display_id), ("Date", purchase.date.strftime("%Y-%m-%d")),
+                 ("Gate Pass No", purchase.gate_pass_no or "-"), ("Vehicle No", purchase.vehicle_no or "-"), ("Driver", driver or "-")]
+    charges = [("Additional Charges", purchase.additional_charges), ("Transport Charges", purchase.transport_charges),
+               ("Other Charges", purchase.other_charges)]
+    charges = [(l, v) for l, v in charges if v]
+    # total_amount stores cylinders + all charges, so the product line is the remainder.
+    cyl_amount = Decimal(purchase.total_amount) - sum((Decimal(v) for _, v in charges), Decimal(0))
     rate = purchase.rate_per_cylinder if purchase.rate_per_cylinder is not None else purchase.rate_per_kg
-    items_row = [product.name if product else "-", _fmt_amount(purchase.quantity), _fmt_amount(rate), _fmt_amount(purchase.total_amount)]
-
-    notes = purchase.notes
-    charges = f"Additional: {_fmt_amount(purchase.additional_charges)} | Transport: {_fmt_amount(purchase.transport_charges)} | Other: {_fmt_amount(purchase.other_charges)}"
-    notes = f"{notes} — {charges}" if notes else charges
-
-    return _build(
-        "Purchase Invoice", "Supplier", [plant.name if plant else (purchase.company_label or "-")], details_rows,
-        ["Description", "Qty", "Rate", "Amount"], items_row, purchase.total_amount, purchase.entered_by, notes,
-        generated_by, generated_at,
-    )
+    lines = [(product.name if product else "-", _fmt_amount(purchase.quantity), _fmt_amount(rate), _fmt_amount(cyl_amount))]
+    lines += [(l, "-", "-", _fmt_amount(v)) for l, v in charges]
+    make_items = lambda st: _items_grid(st, ["Description", "Qty", "Rate", "Amount"], [100, 26, 26, 30], lines,
+                                        [("Total", _fmt_amount(purchase.total_amount))])
+    return _grid_invoice("Purchase Invoice", pairs, meta_rows, make_items, None, purchase.total_amount,
+                         purchase.entered_by, generated_by, generated_at,
+                         party_title="Supplier's Detail", terms=PURCHASE_TERMS)
 
 
 def render_company_payment_invoice_pdf(cp, generated_by: str, generated_at: str) -> bytes:
     plant = cp.company
+    pairs = [("Name", plant.name if plant else (cp.company_label or "-")), ("Tel", getattr(plant, "mobile", None))]
+    meta_rows = [("Receipt No", cp.display_id), ("Date", cp.date.strftime("%Y-%m-%d")),
+                 ("Method", (cp.method or "-").replace("_", " ").title()),
+                 ("Account", cp.account.name if cp.account else "-"), ("Reference No", cp.reference_no or "-")]
+    lines = [(f"Payment against Purchase #{cp.purchase.display_id}" if cp.purchase else "Plant payment", _fmt_amount(cp.amount))]
+    make_items = lambda st: _items_grid(st, ["Description", "Amount"], [152, 30], lines, [("Total", _fmt_amount(cp.amount))], body_mm=45)
+    return _grid_invoice("Plant Payment Receipt", pairs, meta_rows, make_items, None, cp.amount,
+                         cp.paid_by or cp.entered_by, generated_by, generated_at,
+                         party_title="Supplier's Detail", terms=RECEIPT_TERMS, total_label="AMOUNT PAID")
 
-    details_rows = [
-        ("Receipt No", cp.display_id),
-        ("Date", cp.date.strftime("%Y-%m-%d")),
-        ("Method", (cp.method or "-").replace("_", " ").title()),
-        ("Account", cp.account.name if cp.account else "-"),
-        ("Reference No", cp.reference_no),
-    ]
 
-    description = f"Payment against Purchase #{cp.purchase.display_id}" if cp.purchase else "Plant payment"
-    items_row = [description, "1", _fmt_amount(cp.amount), _fmt_amount(cp.amount)]
+SHOP_TERMS = (
+    "Goods are sold on no return, no exchange basis. Please ensure receipt of goods in perfectly good "
+    "condition and accurate in quantity. Any discrepancy reported later on shall not be entertained."
+)
 
-    notes = cp.notes
-    if cp.excess_amount:
-        extra = f"Excess (advance/credit): {_fmt_amount(cp.excess_amount)}"
-        notes = f"{notes} — {extra}" if notes else extra
 
-    return _build(
-        "Plant Payment Receipt", "Paid To", [plant.name if plant else (cp.company_label or "-")], details_rows,
-        ["Description", "Qty", "Rate", "Amount"], items_row, cp.amount, cp.paid_by or cp.entered_by, notes,
-        generated_by, generated_at,
-    )
+RECEIPT_TERMS = "This is a system-generated receipt. Payments by cheque or transfer are subject to realisation."
+PURCHASE_TERMS = "Goods received are subject to verification of quantity and condition."
+
+
+def _grid_invoice(doc_title: str, purchaser_pairs: list, meta_rows: list, make_items, tax_line: str | None,
+                  final_amount, entered_by: str, generated_by: str, generated_at: str,
+                  party_title: str = "Purchaser's Detail", terms: str = SHOP_TERMS, total_label: str = "GRAND TOTAL") -> bytes:
+    """Unified, connected-grid commercial invoice shell shared by the Shop
+    Sale and Unified Sale invoices. Every block is a same-width table
+    stacked with no gaps so the borders join into one sheet. make_items(st)
+    returns the items flowable(s) (st = shared style dict); only fields the
+    caller actually has are passed in."""
+    from xml.sax.saxutils import escape as esc
+    ink = colors.HexColor("#1A2B33")
+    shade = colors.HexColor("#E5E7EB")
+    W = 182 * mm
+
+    base_st = getSampleStyleSheet()["Normal"]
+    P = lambda name, **kw: ParagraphStyle(name, parent=base_st, **kw)
+    txt = P("ShTxt", fontSize=8.5, leading=11.5)
+    small = P("ShSmall", fontSize=7.5, leading=10)
+    cell = P("ShCell", fontSize=7.5, leading=9, alignment=TA_RIGHT)
+    cell_l = P("ShCellL", fontSize=7.5, leading=9)
+    head = P("ShHead", fontSize=7, leading=8.5, fontName="Helvetica-Bold", alignment=TA_CENTER)
+    bold_r = P("ShBoldR", fontSize=7.5, leading=9, fontName="Helvetica-Bold", alignment=TA_RIGHT)
+    title = P("ShTitle", fontSize=13, leading=16, fontName="Helvetica-Bold", alignment=TA_CENTER)
+    bar_l = P("ShBarL", fontSize=8.5, fontName="Helvetica-Bold")
+    bar_r = P("ShBarR", fontSize=8.5, fontName="Helvetica-Bold", alignment=TA_RIGHT)
+    big_r = P("ShBigR", fontSize=10.5, leading=13, fontName="Helvetica-Bold", alignment=TA_RIGHT)
+    s = _styles()
+    st = dict(txt=txt, small=small, cell=cell, cell_l=cell_l, head=head, bold_r=bold_r, ink=ink, shade=shade, W=W, esc=esc)
+
+    def pad(extra=()):
+        return [("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4), *extra]
+
+    header = _header_block(s)[0]
+    title_row = Table([[Paragraph(doc_title.upper(), title)]], colWidths=[W])
+    title_row.setStyle(TableStyle(pad([("BOX", (0, 0), (-1, -1), 0.75, ink)])))
+    bar = Table([[Paragraph(esc(party_title), bar_l), Paragraph("Original", bar_r)]], colWidths=[W / 2, W / 2])
+    bar.setStyle(TableStyle(pad([("BOX", (0, 0), (-1, -1), 0.75, ink), ("BACKGROUND", (0, 0), (-1, -1), shade)])))
+
+    purchaser = [Paragraph(f"<b>{esc(party_title)}</b>", txt)] + [
+        Paragraph(f"<b>{k}:</b> {esc(str(v).strip())}", txt) for k, v in purchaser_pairs if v and str(v).strip()]
+    left = Table([[purchaser]], colWidths=[W / 2])
+    left.setStyle(TableStyle(pad()))
+    right = Table([[Paragraph(f"<b>{k}</b>", txt), Paragraph(":", txt), Paragraph(esc(str(v)), txt)] for k, v in meta_rows],
+                  colWidths=[30 * mm, 4 * mm, W / 2 - 34 * mm - 12])
+    right.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                               ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+    grid = Table([[left, right]], colWidths=[W / 2, W / 2])
+    grid.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("BOX", (0, 0), (-1, -1), 0.75, ink),
+                              ("LINEAFTER", (0, 0), (0, 0), 0.75, ink),
+                              ("LEFTPADDING", (0, 0), (0, 0), 0), ("RIGHTPADDING", (0, 0), (0, 0), 0),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                              ("LEFTPADDING", (1, 0), (1, 0), 6), ("TOPPADDING", (1, 0), (1, 0), 4)]))
+
+    items = make_items(st)
+
+    left_bar = []
+    if tax_line:
+        left_bar.append(Paragraph(tax_line, small))
+    left_bar.append(Paragraph(f"<b>{_amount_in_words_sentence(final_amount)}</b>", txt))
+    bar2 = Table([[left_bar, [Paragraph(f"{total_label} &nbsp; {_fmt_amount(final_amount)}", big_r)]]], colWidths=[W - 62 * mm, 62 * mm])
+    bar2.setStyle(TableStyle(pad([("BOX", (0, 0), (-1, -1), 0.75, ink), ("LINEAFTER", (0, 0), (0, 0), 0.5, ink),
+                                  ("VALIGN", (0, 0), (0, 0), "MIDDLE"), ("VALIGN", (1, 0), (1, 0), "MIDDLE")])))
+
+    story = [header, title_row, bar, grid, *items, bar2]
+
+    # --- 6. connected footer: T&C | For DOWA / signatory, then Recipient strip
+    terms = [Paragraph("<b>Terms &amp; Conditions</b>", txt), Spacer(1, 1 * mm), Paragraph(esc(terms), small)]
+    sign = Table([[Paragraph(f"<b>For {BUSINESS['name'].upper()}</b>", P("ShFor", fontSize=8.5, alignment=TA_RIGHT))],
+                  [Spacer(1, 12 * mm)],
+                  [Paragraph(f"Authorised Signatory / Prepared By: {esc(entered_by or '')}", P("ShSig", fontSize=7.5, alignment=TA_RIGHT))]],
+                 colWidths=[W / 2 - 12])
+    sign.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                              ("LINEABOVE", (0, 2), (-1, 2), 0.5, ink)]))
+    footer = Table([[terms, sign], [Paragraph("<b>Recipient Signature :</b>", txt), ""]],
+                   colWidths=[W / 2, W / 2], rowHeights=[None, 16 * mm])
+    footer.setStyle(TableStyle(pad([("BOX", (0, 0), (-1, -1), 0.75, ink), ("LINEAFTER", (0, 0), (0, 0), 0.5, ink),
+                                    ("LINEABOVE", (0, 1), (-1, 1), 0.75, ink), ("VALIGN", (0, 0), (-1, -1), "TOP")])))
+    story += [footer, Spacer(1, 4 * mm),
+              Paragraph(f"System-generated document — printed by {generated_by} on {generated_at}.", s["footer"])]
+
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4, topMargin=14 * mm, bottomMargin=14 * mm,
+                      leftMargin=14 * mm, rightMargin=14 * mm).build(story)
+    return buf.getvalue()
+
+
+
+
+def _items_grid(st, headers: list, widths_mm: list, lines: list, summary: list, body_mm: float = 60) -> list:
+    """Connected line-items table: shaded header, one row per line, open
+    body space for stamps, then summary rows (label, text) spanning every
+    column but the last, aligned under the final (Amount) column."""
+    cell, cell_l, head, bold_r, ink, shade, esc = st["cell"], st["cell_l"], st["head"], st["bold_r"], st["ink"], st["shade"], st["esc"]
+    n = len(headers)
+    rows = [[Paragraph(h, head) for h in headers]]
+    for line in lines:
+        rows.append([Paragraph(esc(str(line[0])), cell_l)] + [Paragraph(esc(str(c)), cell) for c in line[1:]])
+    n_items = len(lines)
+    rows.append([""] * n)  # open body space
+    for label, value in summary:
+        rows.append([Paragraph(esc(label), bold_r)] + [""] * (n - 2) + [Paragraph(esc(value), bold_r)])
+    heights = [None] * len(rows)
+    heights[n_items + 1] = max(14, body_mm - 7 * n_items - 7 * len(summary)) * mm
+    t = Table(rows, colWidths=[w * mm for w in widths_mm], rowHeights=heights)
+    sty = [("BOX", (0, 0), (-1, -1), 0.75, ink), ("BACKGROUND", (0, 0), (-1, 0), shade),
+           ("LINEBELOW", (0, 0), (-1, 0), 0.75, ink), ("LINEABOVE", (0, n_items + 2), (-1, n_items + 2), 0.75, ink),
+           *[("LINEAFTER", (c, 0), (c, len(rows) - 1), 0.5, ink) for c in range(n - 1)],
+           ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+           ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
+    sty += [("SPAN", (0, r), (n - 2, r)) for r in range(n_items + 2, len(rows))]
+    t.setStyle(TableStyle(sty))
+    return [t]
+
+
+def _tax_items_grid(st, lines: list, disc_rate, gst_rate, body_mm: float = 42, delivery_col: bool = False) -> list:
+    """Shop-sale column pattern: Description | Qty | Rate | Amount | Disc % |
+    Disc Amt | Value Excl. Tax | GST % | GST Amt | Value Incl. Tax, one row
+    per line, open body space, then a Total row under the numeric columns.
+    lines: dicts with name, qty, rate (display text), amount, disc, gst
+    (Decimals). disc_rate / gst_rate are None when not applied ("-").
+    delivery_col adds a "Delivery (Incl. Tax)" column before Value Incl. Tax:
+    a line with a "delivery" Decimal is a flat, tax-inclusive charge — it gets
+    no discount or GST and contributes exactly that amount to Value Incl."""
+    cell, cell_l, head, bold_r, ink, shade, esc = st["cell"], st["cell_l"], st["head"], st["bold_r"], st["ink"], st["shade"], st["esc"]
+    heads = ["Description", "Qty", "Rate", "Amount", "Disc %", "Disc Amt", "Value Excl. Tax", "GST %", "GST Amt"]
+    widths = [38, 18, 17, 18, 14, 16, 20, 13, 14, 14]
+    if delivery_col:
+        heads.append("Delivery (Incl. Tax)")
+        widths = [34, 16, 16, 17, 12, 15, 18, 11, 14, 15, 14]
+    heads.append("Value Incl. Tax")
+    ncol = len(heads)
+    has_disc, has_gst = disc_rate is not None, gst_rate is not None
+    f = _fmt_amount
+    rows = [[Paragraph(h, head) for h in heads]]
+    tot = dict(amount=Decimal(0), disc=Decimal(0), excl=Decimal(0), gst=Decimal(0), deliv=Decimal(0), incl=Decimal(0))
+    for ln in lines:
+        d = ln.get("delivery")
+        if d is not None:
+            tot["deliv"] += d
+            tot["incl"] += d
+            cells = ["-", "-", "-", "-", "-", "-", "-", "-"] + ([f(d)] if delivery_col else []) + [f(d)]
+        else:
+            excl = ln["amount"] - ln["disc"]
+            incl = excl + ln["gst"]
+            for k, v in (("amount", ln["amount"]), ("disc", ln["disc"]), ("excl", excl), ("gst", ln["gst"]), ("incl", incl)):
+                tot[k] += v
+            cells = [ln["qty"], ln["rate"], f(ln["amount"]), f(disc_rate) if has_disc else "-", f(ln["disc"]) if has_disc else "-",
+                     f(excl), f(gst_rate) if has_gst else "-", f(ln["gst"]) if has_gst else "-"] + (["-"] if delivery_col else []) + [f(incl)]
+        rows.append([Paragraph(esc(ln["name"]), cell_l)] + [Paragraph(esc(c), cell) for c in cells])
+    n_items = len(lines)
+    rows.append([""] * ncol)
+    tot_cells = [Paragraph("Total", bold_r), "", "", Paragraph(f(tot["amount"]), bold_r), "",
+                 Paragraph(f(tot["disc"]) if has_disc else "-", bold_r), Paragraph(f(tot["excl"]), bold_r), "",
+                 Paragraph(f(tot["gst"]) if has_gst else "-", bold_r)]
+    if delivery_col:
+        tot_cells.append(Paragraph(f(tot["deliv"]), bold_r))
+    tot_cells.append(Paragraph(f(tot["incl"]), bold_r))
+    rows.append(tot_cells)
+    heights = [None] * len(rows)
+    heights[n_items + 1] = max(14, body_mm - 7 * (n_items - 1)) * mm
+    t = Table(rows, colWidths=[c * mm for c in widths], rowHeights=heights)
+    t.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.75, ink), ("BACKGROUND", (0, 0), (-1, 0), shade),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.75, ink), ("LINEABOVE", (0, n_items + 2), (-1, n_items + 2), 0.75, ink),
+        *[("LINEAFTER", (c, 0), (c, len(rows) - 1), 0.5, ink) for c in range(ncol - 1)],
+        ("SPAN", (0, n_items + 2), (2, n_items + 2)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    return [t]
 
 
 def render_shop_sale_invoice_pdf(sale, generated_by: str, generated_at: str) -> bytes:
-    shop = sale.customer
-    product = sale.product
+    """Shop Sale Invoice — one line item with inline discount/GST columns."""
+    shop, product, sc = sale.customer, sale.product, sale.supply_customer
+    if sc:
+        pairs = [("Name", sc.name), ("Address", sc.address), ("NTN", getattr(sc, "ntn", None)),
+                 ("GST", getattr(sc, "gst_no", None)), ("CNIC", getattr(sc, "cnic", None)), ("Tel", sc.mobile)]
+    else:  # walk-in, or the supply customer was deleted (label snapshot survives)
+        pairs = [("Name", getattr(sale, "supply_customer_label", None) or "Walk-in Customer")]
+    meta_rows = [("Invoice No", sale.display_id), ("Date", sale.date.strftime("%Y-%m-%d")),
+                 ("Payment Type", (sale.payment_type or "-").title()), ("Shop", shop.name if shop else "-"),
+                 ("Amount Received", _fmt_amount(sale.amount_received) if sale.amount_received is not None else "-")]
 
-    party_lines = []
-    if sale.supply_customer:
-        party_lines.append(f"Customer: {sale.supply_customer.name}")
-
-    details_rows = [
-        ("Invoice No", sale.display_id),
-        ("Date", sale.date.strftime("%Y-%m-%d")),
-        ("Payment Type", (sale.payment_type or "-").title()),
-        ("Amount Received", _fmt_amount(sale.amount_received) if sale.amount_received is not None else None),
-    ]
+    base = Decimal(sale.total_amount or 0)
+    has_disc = bool(getattr(sale, "discount_enabled", False) and sale.discount_rate is not None and sale.discount_amount)
+    has_gst = bool(sale.gst_enabled and sale.gst_rate is not None)
+    disc = Decimal(sale.discount_amount) if has_disc else Decimal(0)
+    gst = Decimal(sale.gst_amount or 0) if has_gst else Decimal(0)
+    excl = base - disc
+    incl = Decimal(sale.grand_total) if sale.grand_total is not None else excl + gst
 
     unit_label = "KG" if sale.unit == "kg" else "Cylinder"
     qty_display = _fmt_amount(sale.quantity_kg) if sale.unit == "kg" and sale.quantity_kg is not None else _fmt_amount(sale.quantity)
-    items_row = [product.name if product else "-", f"{qty_display} {unit_label}", _fmt_amount(sale.sale_rate_per_cylinder), _fmt_amount(sale.total_amount)]
+    line = dict(name=product.name if product else "-", qty=f"{qty_display} {unit_label}", rate=_fmt_amount(sale.sale_rate_per_cylinder),
+                amount=base, disc=disc, gst=gst)
+    make_items = lambda st: _tax_items_grid(st, [line], sale.discount_rate if has_disc else None, sale.gst_rate if has_gst else None)
 
-    notes = sale.notes
-    if sale.payment_type == "credit" and sale.amount_received is not None:
-        balance = Decimal(sale.grand_total) - Decimal(sale.amount_received)
-        extra = f"Balance Due: {_fmt_amount(balance)}"
-        notes = f"{notes} — {extra}" if notes else extra
-
-    return _build(
-        "Shop Sale Invoice", "Shop", [shop.name if shop else "-"] + party_lines, details_rows,
-        ["Description", "Qty", "Rate", "Amount"], items_row, _sale_totals_rows(sale), sale.entered_by, notes,
-        generated_by, generated_at,
-    )
+    tax_line = f"Sale @{_fmt_amount(sale.gst_rate)}% = {_fmt_amount(excl)} | GST = {_fmt_amount(gst)}" if has_gst else None
+    return _grid_invoice("Shop Sale Invoice", pairs, meta_rows, make_items, tax_line, incl,
+                         sale.entered_by, generated_by, generated_at)
 
 
 def _statement_period_label(month: str) -> str:
@@ -956,7 +1114,7 @@ def _cash_reconciliation_note(
 # the largest share since it's the one column that must stay unmistakably
 # readable (§ Balance — "clearly visible").
 _STATEMENT_COL_WIDTHS = [24 * mm, 34 * mm, 24 * mm, 24 * mm, 24 * mm, 32 * mm, 38 * mm, 38 * mm, 39 * mm]
-_STATEMENT_HEADERS = ["Date", "Rate", "11.8 KG", "45.4 KG", "Discount", "GST", "Sale", "Payment", "Balance"]
+_STATEMENT_HEADERS = ["Date", "Rate", "11.8 KG", "45.4 KG", "Discount", "GST", "Debit", "Credit", "Balance"]
 
 # Target row count on the tightest page (page 1, which carries the company
 # header/customer line/summary row above the table — see the budget math
@@ -1148,7 +1306,7 @@ def _company_statement_qty_cell(value) -> str:
 # Widths sum to 277mm, the same A4-landscape usable width as the
 # Customer Statement's _STATEMENT_COL_WIDTHS (297mm - 10mm each side).
 _PLANT_STATEMENT_COL_WIDTHS = [24 * mm, 16 * mm, 34 * mm, 22 * mm, 22 * mm, 44 * mm, 44 * mm, 71 * mm]
-_PLANT_STATEMENT_HEADERS = ["Date", "Time", "Vehicle", "11.8 KG", "45.4 KG", "Purchase", "Payment", "Balance"]
+_PLANT_STATEMENT_HEADERS = ["Date", "Time", "Vehicle", "11.8 KG", "45.4 KG", "Debit", "Credit", "Balance"]
 
 
 def _plant_statement_row_cells(s, r: "schemas.CompanyLedgerRow") -> list:
@@ -1338,7 +1496,7 @@ def _shop_statement_gst_cell(r: "schemas.ShopTransactionRow") -> str:
 # Sale ordering — still sums to 277mm (shaved from Customer/Cylinder Type/
 # Quantity/Rate/Amount/Paid to make room, Balance untouched).
 _SHOP_STATEMENT_COL_WIDTHS = [18 * mm, 18 * mm, 26 * mm, 18 * mm, 14 * mm, 18 * mm, 20 * mm, 20 * mm, 33 * mm, 33 * mm, 59 * mm]
-_SHOP_STATEMENT_HEADERS = ["Date", "Type", "Customer", "Cylinder Type", "Quantity", "Rate", "Discount", "GST", "Amount", "Paid", "Dowa Balance"]
+_SHOP_STATEMENT_HEADERS = ["Date", "Type", "Customer", "Cylinder Type", "Quantity", "Rate", "Discount", "GST", "Debit", "Credit", "Dowa Balance"]
 
 
 def _shop_statement_row_cells(s, r: "schemas.ShopTransactionRow", balance) -> list:
@@ -1627,7 +1785,7 @@ _SUPPLY_CUSTOMER_TYPE_LABELS = {"sale": "Sale", "payment": "Payment"}
 # Amount, mirroring the Shop Statement's own GST column insertion
 # (_SHOP_STATEMENT_COL_WIDTHS); still sums to 277mm.
 _SUPPLY_CUSTOMER_STATEMENT_COL_WIDTHS = [20 * mm, 18 * mm, 24 * mm, 16 * mm, 18 * mm, 18 * mm, 16 * mm, 32 * mm, 32 * mm, 83 * mm]
-_SUPPLY_CUSTOMER_STATEMENT_HEADERS = ["Date", "Type", "Cylinder Type", "Quantity", "Rate", "Discount", "GST", "Amount", "Paid", "Balance"]
+_SUPPLY_CUSTOMER_STATEMENT_HEADERS = ["Date", "Type", "Cylinder Type", "Quantity", "Rate", "Discount", "GST", "Debit", "Credit", "Balance"]
 
 
 def _supply_customer_statement_quantity_cell(r: "schemas.ShopSupplyCustomerLedgerRow") -> str:

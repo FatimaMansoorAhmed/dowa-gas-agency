@@ -256,6 +256,22 @@ def compute_sale_totals(
     }
 
 
+def compute_unified_sale_totals(
+    goods_amount: Decimal, delivery_charges: Decimal,
+    discount_enabled: bool, discount_rate: Optional[Decimal],
+    gst_enabled: bool, gst_rate: Optional[Decimal],
+) -> dict:
+    """Unified Sale totals where Delivery Charges are TAX-INCLUSIVE and
+    flat: discount and GST run on the goods (Σ line amounts) only, then the
+    delivery amount is added unchanged — 230 of delivery contributes exactly
+    230 to grand_total, never 230 minus a discount plus GST. total_selling_
+    amount (goods + delivery) is untouched; only grand_total differs from
+    the plain discount-then-GST chain."""
+    totals = compute_sale_totals(goods_amount, discount_enabled, discount_rate, gst_enabled, gst_rate)
+    totals["grand_total"] = totals["grand_total"] + (delivery_charges or Decimal("0"))
+    return totals
+
+
 def resync_unified_sale_batch_totals(db: Session, unified_sale_id) -> None:
     """Keeps UnifiedSaleBatch.total_selling_amount/total_purchase_amount/
     total_credit_received/net_plant_payment in sync after a child Sale,
@@ -329,8 +345,11 @@ def resync_unified_sale_batch_totals(db: Session, unified_sale_id) -> None:
     # keeps total_selling_amount itself in sync after a child correction.
     # Discount (§ Discount) — same frozen-rate re-derivation, applied first;
     # GST then runs on the discounted base (compute_sale_totals).
-    totals = compute_sale_totals(
-        total_selling_amount, batch.discount_enabled, batch.discount_rate, batch.gst_enabled, batch.gst_rate,
+    # Delivery is tax-inclusive and flat (compute_unified_sale_totals): discount/GST
+    # run on the goods only, so strip delivery from the base here.
+    totals = compute_unified_sale_totals(
+        total_selling_amount - (batch.delivery_charges or 0), batch.delivery_charges or 0,
+        batch.discount_enabled, batch.discount_rate, batch.gst_enabled, batch.gst_rate,
     )
     batch.discount_amount = totals["discount_amount"]
     batch.gst_amount = totals["gst_amount"]

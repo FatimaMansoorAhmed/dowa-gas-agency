@@ -2241,6 +2241,15 @@ class DailyReportDataOut(BaseModel):
     summary: DailySummaryOut
 
 
+class GeneratedReportPageOut(BaseModel):
+    """One page of the Reports list — items plus the unfiltered-by-page total
+    so the UI can render page controls."""
+    items: list["GeneratedReportOut"]
+    total: int
+    limit: int
+    offset: int
+
+
 class GeneratedReportOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -2553,6 +2562,9 @@ class ShopSupplyCustomerCreate(BaseModel):
     name: str
     mobile: Optional[str] = None
     address: Optional[str] = None
+    ntn: Optional[str] = None
+    gst_no: Optional[str] = None
+    cnic: Optional[str] = None
     opening_balance: Decimal = Decimal("0")
     entered_by: str
 
@@ -2564,6 +2576,9 @@ class ShopSupplyCustomerOut(BaseModel):
     name: str
     mobile: Optional[str] = None
     address: Optional[str] = None
+    ntn: Optional[str] = None
+    gst_no: Optional[str] = None
+    cnic: Optional[str] = None
     opening_balance: Decimal
     current_balance: Decimal
     status: str

@@ -1808,6 +1808,7 @@ def create_supply_customer(
     shop = _get_shop(db, shop_id)
     customer = models.ShopSupplyCustomer(
         shop_id=shop.id, name=payload.name, mobile=payload.mobile, address=payload.address,
+        ntn=payload.ntn, gst_no=payload.gst_no, cnic=payload.cnic,
         opening_balance=payload.opening_balance, current_balance=payload.opening_balance,
         status="active", entered_by=current_user.name,
     )

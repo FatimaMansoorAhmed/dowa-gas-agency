@@ -679,7 +679,10 @@
     "active": "Active",
     "oldestBatchFooter": "Oldest batch consumed first — stock drains here exactly as Shop Sales are recorded.",
     "historicView": "Historic view: {{month}}",
-    "liveFifoQueue": "Live FIFO queue"
+    "liveFifoQueue": "Live FIFO queue",
+    "cardStockDesc": "Closing stock and saleable weight per product",
+    "cardBatchesDesc": "FIFO breakdown & inventory flow — oldest batch drains first",
+    "cardLedgerDesc": "Shop Business Ledger — live view of today's activity"
   },
   "reports": {
     "statusNotSent": "Not Sent",
