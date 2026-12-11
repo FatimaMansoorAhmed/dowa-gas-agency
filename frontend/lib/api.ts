@@ -766,6 +766,8 @@ export const api = {
     deletePasswordStatus: () => request<{ is_set: boolean }>("/shops/delete-password/status"),
     setDeletePassword: (payload: { new_password: string; current_password?: string }) =>
       request<{ status: string }>("/shops/delete-password/set", { method: "POST", body: JSON.stringify(payload) }),
+    resetDeletePassword: (payload: { new_password: string }) =>
+      request<{ status: string }>("/shops/delete-password/reset", { method: "POST", body: JSON.stringify(payload) }),
     deleteShop: (shopId: string, password: string) =>
       request<{ status: string }>(`/shops/${shopId}`, { method: "DELETE", body: JSON.stringify({ password }) }),
 

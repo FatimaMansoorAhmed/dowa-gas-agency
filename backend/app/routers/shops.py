@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from sqlalchemy import or_
+from sqlalchemy import or_, text, inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -69,12 +69,34 @@ def set_shop_delete_password(
     return {"status": "ok"}
 
 
+@router.post("/delete-password/reset")
+def reset_shop_delete_password(
+    payload: schemas.ShopDeletePasswordReset,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(require_owner),
+):
+    """For a forgotten deletion password: Owner-only (real enforcement via
+    require_owner, 403 for staff), overwrites the stored hash WITHOUT the old
+    password. 8-char minimum — this password guards irreversible shop deletion."""
+    if not payload.new_password or len(payload.new_password) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters")
+    row = db.query(models.AppSetting).get(SHOP_DELETE_PASSWORD_KEY)
+    if row:
+        row.value = _ph.hash(payload.new_password)
+        row.updated_at = datetime.utcnow()
+        db.add(row)
+    else:
+        db.add(models.AppSetting(key=SHOP_DELETE_PASSWORD_KEY, value=_ph.hash(payload.new_password)))
+    db.commit()
+    return {"status": "ok"}
+
+
 @router.delete("/{shop_id}")
 def delete_shop(
     shop_id: UUID,
     payload: schemas.ShopDeleteRequest,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(require_active_user),
+    current_user: models.User = Depends(require_owner),
 ):
     shop = _get_shop(db, shop_id)
     shop_name = shop.name
@@ -87,6 +109,19 @@ def delete_shop(
     except VerifyMismatchError:
         raise HTTPException(403, "Incorrect password")
 
+    try:
+        return _delete_shop_data(db, shop_id, shop_name)
+    except IntegrityError as exc:
+        # A foreign key this function doesn't know about — nothing was
+        # deleted (rolled back), and the caller gets a readable 409 instead of
+        # a raw 500 (which the browser reports as a misleading CORS error).
+        db.rollback()
+        detail = str(getattr(exc, "orig", exc)).splitlines()[0][:240]
+        raise HTTPException(409, f"Could not delete shop — other records still reference it ({detail})")
+
+
+def _delete_shop_data(db: Session, shop_id: UUID, shop_name: str) -> dict:
+    shop = _get_shop(db, shop_id)
     # Order matters — children before parents to avoid FK constraint errors
     shop_account = db.query(models.PaymentAccount).filter(models.PaymentAccount.shop_id == shop_id).first()
 
@@ -180,8 +215,41 @@ def delete_shop(
         db.query(models.ShopExpenseLine).filter(models.ShopExpenseLine.expense_transaction_id.in_(expense_txn_ids)).delete(synchronize_session=False)
         db.query(models.ShopExpenseTransaction).filter(models.ShopExpenseTransaction.id.in_(expense_txn_ids)).delete(synchronize_session=False)
 
+    # ---- Deletion order audit (§ Delete Shop FK fix). Every table below is
+    # either deleted children-first, or has its reference to this shop
+    # cleared, so no FK can block the final DELETE of the shop's own rows:
+    #   shop_sale_batch_consumptions / emergency_transfer_batch_consumptions
+    #       -> shop_stock_batches                       (deleted below, before the batches)
+    #   shop_sale_home_expense_lines        -> shop_sales (deleted below, before the sales)
+    #   shop_expense_lines -> shop_expense_transactions   (above)
+    #   cylinder_returns.payment_id         -> payments   (deleted below, before the payments)
+    #   shop_stock_adjustments (legacy table, no model) -> customers
+    #   sales.emergency_transfer_shop_id    -> customers  (cleared: those Sales belong to
+    #       OTHER customers and their money stays in those customers' ledgers)
+    shop_batch_ids = [b.id for b in db.query(models.ShopStockBatch.id).filter(models.ShopStockBatch.customer_id == shop_id).all()]
+    shop_own_sale_ids = [s.id for s in db.query(models.Sale.id).filter(models.Sale.customer_id == shop_id).all()]
+
     if sale_ids:
         db.query(models.ShopSaleBatchConsumption).filter(models.ShopSaleBatchConsumption.shop_sale_id.in_(sale_ids)).delete(synchronize_session=False)
+        db.query(models.ShopSaleHomeExpenseLine).filter(models.ShopSaleHomeExpenseLine.shop_sale_id.in_(sale_ids)).delete(synchronize_session=False)
+
+    # Emergency Transfer FIFO consumption rows — written against THIS shop's
+    # batches by Sales that belong to other (real) customers. They are pure
+    # stock-movement records, so they go with the batches they point at; the
+    # Sale rows themselves (and their money) stay, but are un-tagged as
+    # Emergency Transfers because the shop they drew from no longer exists
+    # (otherwise a later correct/cancel would try to restore stock into it).
+    if shop_batch_ids:
+        db.query(models.EmergencyTransferBatchConsumption).filter(
+            models.EmergencyTransferBatchConsumption.shop_stock_batch_id.in_(shop_batch_ids)
+        ).delete(synchronize_session=False)
+    if shop_own_sale_ids:
+        db.query(models.EmergencyTransferBatchConsumption).filter(
+            models.EmergencyTransferBatchConsumption.sale_id.in_(shop_own_sale_ids)
+        ).delete(synchronize_session=False)
+    db.query(models.Sale).filter(models.Sale.emergency_transfer_shop_id == shop_id).update(
+        {models.Sale.emergency_transfer_shop_id: None}, synchronize_session=False
+    )
 
     db.query(models.ShopCustomerPayment).filter(models.ShopCustomerPayment.shop_id == shop_id).delete(synchronize_session=False)
     db.query(models.ShopSale).filter(models.ShopSale.customer_id == shop_id).delete(synchronize_session=False)
@@ -200,6 +268,21 @@ def delete_shop(
     # deletion is even attempted, so there is nothing worth preserving via
     # a shop_origin_label-style snapshot. Hard-deleted here, same
     # treatment as ShopStockBatch/ShopSaleBatchConsumption above.
+    # Cylinder Returns / Empty Cylinder Sales recorded against the shop's own
+    # Customer row — deleted with the rest of its own records (before the
+    # Payments below: cylinder_returns.payment_id FKs payments). A return
+    # that merely transferred INTO this shop (to_customer_id) belongs to
+    # another customer, so it only loses the link (the label survives).
+    db.query(models.CylinderReturn).filter(models.CylinderReturn.to_customer_id == shop_id).update(
+        {models.CylinderReturn.to_customer_id: None}, synchronize_session=False
+    )
+    db.query(models.CylinderReturn).filter(models.CylinderReturn.customer_id == shop_id).delete(synchronize_session=False)
+    db.query(models.EmptyCylinderSale).filter(models.EmptyCylinderSale.customer_id == shop_id).delete(synchronize_session=False)
+    # Legacy table with no ORM model (older deployments still carry it, with
+    # an FK to customers) — only touched when it actually exists.
+    if "shop_stock_adjustments" in sa_inspect(db.get_bind()).get_table_names():
+        db.execute(text("DELETE FROM shop_stock_adjustments WHERE customer_id = :sid"), {"sid": str(shop_id)})
+
     db.query(models.CylinderTransaction).filter(models.CylinderTransaction.customer_id == shop_id).delete(synchronize_session=False)
     db.query(models.CustomerCylinderBalance).filter(models.CustomerCylinderBalance.customer_id == shop_id).delete(synchronize_session=False)
 

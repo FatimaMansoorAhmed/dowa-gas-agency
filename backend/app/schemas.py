@@ -2554,6 +2554,10 @@ class ShopDeletePasswordSet(BaseModel):
     current_password: Optional[str] = None
 
 
+class ShopDeletePasswordReset(BaseModel):
+    new_password: str
+
+
 class ShopDeleteRequest(BaseModel):
     password: str
 # ---------- Shop Business Finance (Engine 3, §19-§26) ----------
